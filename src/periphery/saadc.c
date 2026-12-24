@@ -40,7 +40,8 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/util.h>
-#include "port_table.h"
+#include <zephyr/sys/byteorder.h>
+#include <zephyr/irq.h>
 #include "saadc.h"
 
 LOG_MODULE_REGISTER(saadc, LOG_LEVEL_INF);
@@ -72,7 +73,6 @@ LOG_MODULE_REGISTER(saadc, LOG_LEVEL_INF);
 #define RESOLUTION           NRF_SAADC_RESOLUTION_12BIT
 
 BUILD_ASSERT(SAADC_CH_COUNT > 0, "No analog ports configured");
-
 #define SAADC_CHECK_PORT(inst)                                                                     \
 	BUILD_ASSERT(DT_NODE_HAS_COMPAT(SENSOR_PORT(inst), trik_analog_port) &&                    \
 			     DT_NODE_HAS_STATUS_OKAY(SENSOR_PORT(inst)) &&                         \
@@ -90,14 +90,8 @@ static const nrfx_saadc_channel_t m_channels[] = {
 
 BUILD_ASSERT(ARRAY_SIZE(m_channels) == SAADC_CH_COUNT, "SAADC channel count mismatch");
 
-static nrf_saadc_value_t m_stable_sensor_data[SAADC_CH_COUNT];
-
-/* DMA stores one sample per enabled SAADC channel in channel-index order.
- * Keep one-based indexes so an unbound logical port maps to zero.
- */
-#define SAADC_PORT_INDEX(inst) [DT_REG_ADDR(SENSOR_PORT(inst))] = (inst) + 1,
-static const uint8_t scan_index_by_port[PORT_COUNT] = {
-	DT_INST_FOREACH_STATUS_OKAY(SAADC_PORT_INDEX)};
+#define SAADC_PORT_ID(inst) [inst] = DT_REG_ADDR(SENSOR_PORT(inst)),
+static const uint8_t m_scan_ids[] = {DT_INST_FOREACH_STATUS_OKAY(SAADC_PORT_ID)};
 
 /** @brief Samples buffer to store values from a SAADC channel. */
 static nrf_saadc_value_t m_sample_buffers[BUFFER_COUNT][BUFFER_SIZE];
@@ -133,12 +127,20 @@ static void saadc_handler(nrfx_saadc_evt_t const *p_event)
 		buffer_index = buffer_index % BUFFER_COUNT;
 		break;
 
-	case NRFX_SAADC_EVT_DONE:
-		if (p_event->data.done.size == BUFFER_SIZE) {
-			memcpy(m_stable_sensor_data, p_event->data.done.p_buffer,
-			       sizeof(m_stable_sensor_data));
+	case NRFX_SAADC_EVT_DONE: {
+		if (p_event->data.done.size != SAADC_CH_COUNT) {
+			break;
 		}
+		/* Publish the complete DMA scan as one update relative to TIMER2. */
+		unsigned int key = irq_lock();
+		for (size_t i = 0; i < SAADC_CH_COUNT; i++) {
+			uint8_t sample[2];
+			sys_put_le16((uint16_t)p_event->data.done.p_buffer[i], sample);
+			port_publish_locked(m_scan_ids[i], sample, sizeof(sample));
+		}
+		irq_unlock(key);
 		break;
+	}
 
 	case NRFX_SAADC_EVT_FINISHED:
 		nrfx_gppi_conn_disable(m_gppi_handles[SAADC_SAMPLING]);
@@ -153,6 +155,12 @@ int init_analog_sensors(void)
 {
 	int status;
 	(void)status;
+	for (size_t i = 0; i < ARRAY_SIZE(m_scan_ids); i++) {
+		status = port_register(m_scan_ids[i], PORT_ANALOG, PORT_I16, 0, NULL);
+		if (status != 0) {
+			return status;
+		}
+	}
 #if defined(__ZEPHYR__)
 	IRQ_CONNECT(NRFX_IRQ_NUMBER_GET(NRF_SAADC), IRQ_PRIO_LOWEST, nrfx_saadc_irq_handler, 0, 0);
 #endif
@@ -229,20 +237,4 @@ int init_analog_sensors(void)
 	status = nrfx_saadc_offset_calibrate(saadc_handler);
 	NRFX_ASSERT(status == 0);
 	return status;
-}
-
-int32_t saadc_get_port_value(uint8_t port_id)
-{
-	if (port_id >= ARRAY_SIZE(scan_index_by_port)) {
-		return 0;
-	}
-	uint8_t index = scan_index_by_port[port_id];
-	return index != 0 ? m_stable_sensor_data[index - 1] : 0;
-}
-
-void saadc_capture(int32_t *out)
-{
-	for (size_t i = 0; i < ANALOG_PORT_COUNT; i++) {
-		out[i] = saadc_get_port_value(ANALOG_FIRST_PORT + i);
-	}
 }

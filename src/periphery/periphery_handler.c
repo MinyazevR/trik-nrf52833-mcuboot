@@ -62,8 +62,8 @@ static nrfx_timer_t telemetry_timer =
  * thread. Only one slot is kept (latest-wins): if the transport is busy, old
  * samples are dropped instead of queueing up.
  *
- * The copies are wrapped in irq_lock() to make them consistent with the
- * SAADC ISR (which copies the analog sample buffer).  No packet buffer is
+ * Copy the published port records under irq_lock() to keep the snapshot
+ * consistent with driver updates. No packet buffer is
  * allocated or built here: serialization is done by the transport thread.
  */
 static struct telemetry_snapshot pending_snapshot;
@@ -87,10 +87,8 @@ static void telemetry_produce(void)
 	key = irq_lock();
 	pending_snapshot.ts_ticks = k_uptime_ticks();
 
-	/* Preserve the wire order while bypassing per-port command dispatch. */
-	encoder_capture(pending_snapshot.values);
-	saadc_capture(pending_snapshot.values + ANALOG_FIRST_PORT);
-	pwm_capture(pending_snapshot.values + PWM_FIRST_PORT);
+	pending_snapshot.sequence++;
+	pending_snapshot.length = port_snapshot(pending_snapshot.records);
 
 	snapshot_ready = true;
 	irq_unlock(key);
@@ -250,37 +248,36 @@ static int perform_port_request(struct request_ctx *ctx, struct comm_header *hdr
 		return -EINVAL;
 	}
 
-	const struct port_descriptor *port = &port_table[port_id];
-
 	switch (command) {
 	case CMD_PORT_GET_VALUE: {
-		int32_t val = port->get_value();
+		int32_t val;
+		int err = port_read_value(port_id, &val);
+		if (err) {
+			return err;
+		}
 		uint8_t payload[1 + sizeof(val)];
 		payload[0] = port_id;
 		memcpy(payload + 1, &val, sizeof(val));
 
 		struct net_buf *packet;
-		int err = create_packet(hdr, payload, sizeof(payload), &packet);
+		err = create_packet(hdr, payload, sizeof(payload), &packet);
 		if (err) {
 			return err;
 		}
 		push_packet(ctx, packet);
 		return 0;
 	}
-	case CMD_PORT_SET_VALUE:
-		if (!port->set_value) {
-			return -ENOTSUP;
+	case CMD_PORT_SET_VALUE: {
+		int consumed = port_set_value(port_id, buf->data, buf->len);
+		if (consumed < 0) {
+			return consumed;
 		}
-		if (buf->len < 4) {
-			return -EMSGSIZE;
-		}
-		return port->set_value(buf);
+		net_buf_pull(buf, (size_t)consumed);
+		return 0;
+	}
 
 	case CMD_PORT_RESET:
-		if (!port->reset) {
-			return -ENOTSUP;
-		}
-		return port->reset();
+		return port_reset(port_id);
 
 	default:
 		return -ENOTSUP;

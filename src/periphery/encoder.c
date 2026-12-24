@@ -17,6 +17,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/util.h>
+#include <zephyr/sys/byteorder.h>
 #include "encoder.h"
 #include "port_table.h"
 
@@ -26,12 +27,14 @@ struct encoder_ctx {
 	struct gpio_dt_spec phase_a;
 	struct gpio_dt_spec phase_b;
 	struct gpio_callback cb_data;
-	atomic_t count;
+	uint32_t count;
+	uint8_t id;
 	uint8_t last_a;
 };
 
 #define ENCODER_PORT_ENTRY(node)                                                                   \
-	[DT_REG_ADDR(node)] = {                                                                    \
+	{                                                                                          \
+		.id = DT_REG_ADDR(node),                                                           \
 		.phase_a = GPIO_DT_SPEC_GET(node, a_gpios),                                        \
 		.phase_b = GPIO_DT_SPEC_GET(node, b_gpios),                                        \
 	},
@@ -41,7 +44,13 @@ BUILD_ASSERT(DT_NUM_INST_STATUS_OKAY(trik_encoder_port) > 0, "No encoder ports c
 static struct encoder_ctx m_encoders[] = {
 	DT_FOREACH_STATUS_OKAY(trik_encoder_port, ENCODER_PORT_ENTRY)};
 
-BUILD_ASSERT(ARRAY_SIZE(m_encoders) <= ENCODER_PORT_COUNT);
+/* The caller holds the IRQ lock across the counter change and publication. */
+static void publish_count(const struct encoder_ctx *enc)
+{
+	uint8_t payload[sizeof(enc->count)];
+	sys_put_le32(enc->count, payload);
+	port_publish_locked(enc->id, payload, sizeof(payload));
+}
 
 static void encoder_handler(const struct device *port, struct gpio_callback *cb, uint32_t pins)
 {
@@ -56,11 +65,14 @@ static void encoder_handler(const struct device *port, struct gpio_callback *cb,
 	enc->last_a = a;
 	uint8_t b = gpio_pin_get_dt(&enc->phase_b);
 
+	unsigned int key = irq_lock();
 	if (a == b) {
-		atomic_dec(&enc->count);
+		--enc->count;
 	} else {
-		atomic_inc(&enc->count);
+		++enc->count;
 	}
+	publish_count(enc);
+	irq_unlock(key);
 }
 
 static int setup_encoder(struct encoder_ctx *enc)
@@ -95,10 +107,28 @@ static int setup_encoder(struct encoder_ctx *enc)
 	return gpio_add_callback_dt(&enc->phase_a, &enc->cb_data);
 }
 
+static void encoder_reset(uint8_t index)
+{
+	struct encoder_ctx *enc = &m_encoders[index];
+	unsigned int key = irq_lock();
+	enc->count = 0;
+	publish_count(enc);
+	irq_unlock(key);
+}
+
+static const struct port_ops encoder_port_ops = {
+	.reset = encoder_reset,
+};
+
 int init_encoders(void)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(m_encoders); i++) {
-		int err = setup_encoder(&m_encoders[i]);
+		int err = port_register(m_encoders[i].id, PORT_ENCODER, PORT_I32, i,
+					&encoder_port_ops);
+		if (err) {
+			return err;
+		}
+		err = setup_encoder(&m_encoders[i]);
 		if (err) {
 			LOG_ERR("Encoder %d init failed: %d", (int)i, err);
 			return err;
@@ -107,27 +137,4 @@ int init_encoders(void)
 
 	LOG_INF("Encoders initialized: %d", (int)ARRAY_SIZE(m_encoders));
 	return 0;
-}
-
-int32_t encoder_get_value(uint32_t index)
-{
-	if (index >= ARRAY_SIZE(m_encoders)) {
-		return 0;
-	}
-
-	return (int32_t)atomic_get(&m_encoders[index].count);
-}
-
-void encoder_reset(uint32_t index)
-{
-	if (index < ARRAY_SIZE(m_encoders)) {
-		atomic_set(&m_encoders[index].count, 0);
-	}
-}
-
-void encoder_capture(int32_t *out)
-{
-	for (size_t i = 0; i < ENCODER_PORT_COUNT; i++) {
-		out[i] = encoder_get_value(i);
-	}
 }

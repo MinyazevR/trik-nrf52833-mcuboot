@@ -25,6 +25,9 @@
 /// Vendor control request used to configure telemetry (period_us + enable).
 #define USB_RAW_REQ_SET_TELEMETRY 0x02
 
+#define USB_RAW_REQ_GET_PORT_SCHEMA 0x06
+#define USB_TELEMETRY_TYPE          0x09
+
 /// The USB device may be composite or logically partitioned into multiple execution pipelines.
 ///
 /// Each pipeline is typically mapped to a separate endpoint set (or logical queue abstraction),

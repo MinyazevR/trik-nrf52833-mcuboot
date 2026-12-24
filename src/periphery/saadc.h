@@ -16,11 +16,8 @@
 #define SAADC_H
 
 #include <stdint.h>
+#include "port_table.h"
 
 int init_analog_sensors(void);
-/* Read the latest completed scan by logical port ID; unbound ports return zero. */
-int32_t saadc_get_port_value(uint8_t port_id);
-/* Copy A1–A6. The caller masks interrupts to keep the completed scan stable. */
-void saadc_capture(int32_t *out);
 
 #endif
