@@ -1,0 +1,18 @@
+default_install_hook_types: [pre-push]
+default_stages: [pre-push, manual]
+default_language_version:
+  python: python3.12
+
+repos:
+  - repo: https://github.com/cpp-linter/cpp-linter-hooks
+    rev: v1.11.1
+    hooks:
+      - id: clang-format
+        files: '^src/.*\.[ch]$'
+        exclude: '^src/usb/internal/bt_hci_usb\.c$'
+        args: [--style=file, --dry-run, --lines-changed-only]
+        additional_dependencies: [clang-format==18.1.8]
+      - id: clang-tidy
+        files: '^src/.*\.c$'
+        args: [--compile-commands=build-release]
+        additional_dependencies: [clang-tidy==18.1.8]
