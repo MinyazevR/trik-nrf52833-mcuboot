@@ -18,6 +18,5 @@
 #include <stdint.h>
 
 int analog_sensor_init(void);
-int32_t analog_sensor_get_value(uint8_t port_id);
 
 #endif /* ANALOG_SENSOR_H */

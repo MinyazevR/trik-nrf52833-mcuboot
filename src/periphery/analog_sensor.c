@@ -14,7 +14,6 @@
 
 #include "analog_sensor.h"
 #include "port_table.h"
-#include "saadc.h"
 
 #include <errno.h>
 #include <zephyr/devicetree.h>
@@ -25,8 +24,6 @@ struct analog_sensor {
 	bool present;
 	struct gpio_dt_spec enable;
 	struct gpio_dt_spec out;
-	uint8_t ain;
-	uint8_t port_id;
 };
 
 #define ANALOG_SENSOR_PORT(node) DT_PHANDLE(node, port)
@@ -42,8 +39,6 @@ DT_FOREACH_STATUS_OKAY(trik_analog_sensor, ANALOG_SENSOR_CHECK)
 		.present = true,                                                                   \
 		.enable = GPIO_DT_SPEC_GET_OR(ANALOG_SENSOR_PORT(node), enable, {0}),              \
 		.out = GPIO_DT_SPEC_GET_OR(ANALOG_SENSOR_PORT(node), out, {0}),                    \
-		.ain = DT_IO_CHANNELS_INPUT_BY_IDX(ANALOG_SENSOR_PORT(node), 0),                   \
-		.port_id = DT_REG_ADDR(ANALOG_SENSOR_PORT(node)),                                  \
 	},
 
 static const struct analog_sensor analog_sensors[PORT_COUNT] = {
@@ -89,19 +84,4 @@ int analog_sensor_init(void)
 	}
 
 	return 0;
-}
-
-int32_t analog_sensor_get_value(uint8_t port_id)
-{
-	if (port_id >= PORT_COUNT) {
-		return 0;
-	}
-
-	const struct analog_sensor *sensor = &analog_sensors[port_id];
-
-	if (!sensor->present) {
-		return 0;
-	}
-
-	return saadc_get_value_by_ain(sensor->ain);
 }
