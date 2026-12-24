@@ -12,6 +12,23 @@ concurrency:
   cancel-in-progress: true
  
 jobs:
+  clang-format:
+    name: Check changed C formatting
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install clang-format==18.1.8
+      - name: Check formatting
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python scripts/check_clang.py format "$BASE_SHA"
+
   build:
     name: Build app and tests
     strategy:
@@ -27,6 +44,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: ${{ env.APP_PATH }}
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -50,8 +68,31 @@ jobs:
               -DDTC_OVERLAY_FILE=debug/debug.overlay \
               -DBOARD_ROOT=$(pwd)
           else
-            west build --build-dir build -b trik-board/nrf52833 --sysbuild -- -DBOARD_ROOT=$(pwd)
+            west build --build-dir build -b trik-board/nrf52833 --sysbuild -- \
+              -DBOARD_ROOT="$PWD" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           fi
+
+      - name: Install clang-tidy
+        if: github.event_name == 'pull_request' && matrix.build-type == 'release'
+        run: python -m pip install clang-tidy==18.1.8
+
+      - name: Analyze affected release sources
+        if: github.event_name == 'pull_request' && matrix.build-type == 'release'
+        working-directory: ${{ env.APP_PATH }}
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python scripts/check_clang.py tidy "$BASE_SHA" \
+            --database "build/${APP_PATH##*/}/compile_commands.json" 2>&1 | tee "$RUNNER_TEMP/clang-tidy.log"
+
+      - name: Upload clang-tidy report
+        if: ${{ always() && github.event_name == 'pull_request' && matrix.build-type == 'release' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: clang-tidy-report
+          path: ${{ runner.temp }}/clang-tidy.log
+          if-no-files-found: ignore
 
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
