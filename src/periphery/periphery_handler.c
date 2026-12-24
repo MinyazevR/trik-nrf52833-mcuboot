@@ -151,9 +151,9 @@ static int telemetry_timer_setup(void)
 	IRQ_CONNECT(NRFX_IRQ_NUMBER_GET(NRF_TIMER2), TELEMETRY_TIMER_IRQ_PRIO, telemetry_timer_isr,
 		    NULL, 0);
 	int err = nrfx_timer_init(&telemetry_timer, &config, telemetry_timer_handler);
-	if (err != NRFX_SUCCESS) {
+	if (err != 0) {
 		LOG_ERR("Failed to init telemetry timer: %d", err);
-		return -EIO;
+		return err;
 	}
 	irq_enable(NRFX_IRQ_NUMBER_GET(NRF_TIMER2));
 
