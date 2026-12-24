@@ -102,6 +102,7 @@ struct usb_raw_data {
 	struct k_sem telemetry_slot;
 	struct k_sem stream_slot;
 	struct k_sem telemetry_iso_slot;
+	struct k_work_delayable bulk_out_retry;
 	atomic_t state;
 };
 
@@ -129,37 +130,38 @@ static uint8_t usb_raw_get_intr_out(struct usbd_class_data *const c_data)
 	return desc->ep_intr_out.bEndpointAddress;
 }
 
-static int usb_raw_rx_fifo_handler(struct usbd_class_data *const c_data)
+static void usb_raw_arm_bulk_out(struct usb_raw_data *data)
 {
-	const struct device *dev = usbd_class_get_private(c_data);
-	struct usb_raw_data *usb_data = dev->data;
-	struct net_buf *buf;
-	int ret;
-
-	if (!atomic_test_bit(&usb_data->state, RAW_USB_CLASS_ENABLED) ||
-	    atomic_test_bit(&usb_data->state, RAW_USB_CLASS_SUSPENDED)) {
-		LOG_WRN("USB configuration is not enabled or suspended");
-		return -EPERM;
+	if (!atomic_test_bit(&data->state, RAW_USB_CLASS_ENABLED) ||
+	    atomic_test_bit(&data->state, RAW_USB_CLASS_SUSPENDED)) {
+		return;
 	}
 
-	if (atomic_test_and_set_bit(&usb_data->state, RAW_USB_RX_FIFO_BUSY)) {
-		LOG_WRN("RX FIFO busy, skipping handler");
-		return -EBUSY;
+	if (atomic_test_and_set_bit(&data->state, RAW_USB_RX_FIFO_BUSY)) {
+		return;
 	}
 
-	buf = usb_raw_buf_alloc(c_data, usb_raw_get_bulk_out(c_data), K_NO_WAIT);
-	if (buf == NULL) {
-		LOG_WRN("UDC buffer pool exhausted! Throttling USB host.");
-		return -ENOMEM;
-	}
-
-	ret = usbd_ep_enqueue(c_data, buf);
-	if (ret) {
-		LOG_ERR("Failed to enqueue net_buf for 0x%02x", usb_raw_get_bulk_out(c_data));
+	struct usbd_class_data *c_data = data->c_data;
+	struct net_buf *buf = usb_raw_buf_alloc(c_data, usb_raw_get_bulk_out(c_data), K_NO_WAIT);
+	if (buf != NULL) {
+		int err = usbd_ep_enqueue(c_data, buf);
+		if (err == 0) {
+			return;
+		}
+		LOG_DBG("Failed to arm BULK OUT: %d", err);
 		net_buf_unref(buf);
 	}
 
-	return ret;
+	/* No completion will clear the flag: the controller did not take ownership. */
+	atomic_clear_bit(&data->state, RAW_USB_RX_FIFO_BUSY);
+	k_work_schedule(&data->bulk_out_retry, K_MSEC(1));
+}
+
+static void usb_raw_retry_bulk_out(struct k_work *work)
+{
+	struct usb_raw_data *data =
+		CONTAINER_OF(k_work_delayable_from_work(work), struct usb_raw_data, bulk_out_retry);
+	usb_raw_arm_bulk_out(data);
 }
 
 static struct net_buf *get_udc_buf(struct usbd_class_data *const c_data, k_timeout_t timeout)
@@ -335,21 +337,17 @@ static int usb_raw_out_cb(struct usbd_class_data *const c_data, struct net_buf *
 	const struct device *dev = usbd_class_get_private(c_data);
 	struct usb_raw_data *usb_data = dev->data;
 
-	if (err) {
-		goto restart_out_transfer;
+	if (!err) {
+		int perform_err = perform_usb_request(usb_data->ctx, buf);
+		if (perform_err != 0) {
+			LOG_ERR("Error sending to driver %d", perform_err);
+		}
 	}
 
-	int perform_err = perform_usb_request(usb_data->ctx, buf);
-
-	if (perform_err != 0) {
-		LOG_ERR("Error sending to driver %d", err);
-	}
-
-restart_out_transfer:
 	net_buf_unref(buf);
 	atomic_clear_bit(&usb_data->state, RAW_USB_RX_FIFO_BUSY);
-
-	return usb_raw_rx_fifo_handler(c_data);
+	usb_raw_arm_bulk_out(usb_data);
+	return 0;
 }
 
 static void usb_raw_enable(struct usbd_class_data *const c_data)
@@ -359,9 +357,7 @@ static void usb_raw_enable(struct usbd_class_data *const c_data)
 
 	atomic_set_bit(&usb_data->state, RAW_USB_CLASS_ENABLED);
 
-	if (usb_raw_rx_fifo_handler(c_data)) {
-		LOG_ERR("Failed to start OUT transfer");
-	}
+	usb_raw_arm_bulk_out(usb_data);
 
 	if (usb_raw_intr_rx_handler(c_data)) {
 		LOG_ERR("Failed to start intr OUT transfer");
@@ -374,6 +370,7 @@ static void usb_raw_disable(struct usbd_class_data *const c_data)
 	struct usb_raw_data *usb_data = dev->data;
 	atomic_clear_bit(&usb_data->state, RAW_USB_CLASS_ENABLED);
 	atomic_clear_bit(&usb_data->state, RAW_USB_CLASS_SUSPENDED);
+	k_work_cancel_delayable(&usb_data->bulk_out_retry);
 	LOG_INF("Configuration disabled");
 }
 
@@ -396,6 +393,7 @@ static void usb_raw_resumed(struct usbd_class_data *const c_data)
 	const struct device *dev = usbd_class_get_private(c_data);
 	struct usb_raw_data *usb_data = dev->data;
 	atomic_clear_bit(&usb_data->state, RAW_USB_CLASS_SUSPENDED);
+	usb_raw_arm_bulk_out(usb_data);
 }
 
 static int usb_raw_request(struct usbd_class_data *const c_data, struct net_buf *buf, int err)
@@ -410,8 +408,8 @@ static int usb_raw_request(struct usbd_class_data *const c_data, struct net_buf 
 	}
 
 	if (rbi->udc.ep == usb_raw_get_bulk_in(c_data)) {
-		err = usbd_ep_buf_free(uds_ctx, buf);
 		uintptr_t type = rbi->pkg_type;
+		err = usbd_ep_buf_free(uds_ctx, buf);
 		if (type == PACKAGE_TYPE_TELEMETRY) {
 			k_sem_give(&usb_data->telemetry_slot);
 		} else {
@@ -444,7 +442,9 @@ static int usb_raw_request(struct usbd_class_data *const c_data, struct net_buf 
 
 static int usb_raw_init(struct usbd_class_data *const c_data)
 {
-	ARG_UNUSED(c_data);
+	const struct device *dev = usbd_class_get_private(c_data);
+	struct usb_raw_data *data = dev->data;
+	k_work_init_delayable(&data->bulk_out_retry, usb_raw_retry_bulk_out);
 	return 0;
 }
 
