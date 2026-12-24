@@ -62,7 +62,7 @@ static nrfx_timer_t telemetry_timer =
  * thread. Only one slot is kept (latest-wins): if the transport is busy, old
  * samples are dropped instead of queueing up.
  *
- * The port value loop is wrapped in irq_lock() to make it consistent with the
+ * The copies are wrapped in irq_lock() to make them consistent with the
  * SAADC ISR (which copies the analog sample buffer).  No packet buffer is
  * allocated or built here: serialization is done by the transport thread.
  */
@@ -87,9 +87,10 @@ static void telemetry_produce(void)
 	key = irq_lock();
 	pending_snapshot.ts_ticks = k_uptime_ticks();
 
-	for (int i = 0; i < PORT_COUNT; i++) {
-		pending_snapshot.values[i] = port_table[i].get_value();
-	}
+	/* Preserve the wire order while bypassing per-port command dispatch. */
+	encoder_capture(pending_snapshot.values);
+	saadc_capture(pending_snapshot.values + ANALOG_FIRST_PORT);
+	pwm_capture(pending_snapshot.values + PWM_FIRST_PORT);
 
 	snapshot_ready = true;
 	irq_unlock(key);

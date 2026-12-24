@@ -22,5 +22,7 @@ int init_pwm_channels(void);
 /* Thread context. When set_period is false, keep the last applied period. */
 int set_pwm_channel_value(uint8_t ch_idx, uint32_t period_ns, uint32_t pulse_ns, bool set_period);
 int32_t get_pwm_channel_value(uint8_t ch_idx);
+/* Copy the last applied A7–A10 pulse widths into the snapshot's PWM section. */
+void pwm_capture(int32_t *out);
 
 #endif

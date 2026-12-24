@@ -50,7 +50,12 @@ struct port_descriptor {
 	port_reset_fn reset;
 };
 
-#define PORT_COUNT 14
+#define ENCODER_PORT_COUNT 4
+#define ANALOG_PORT_COUNT  6
+#define PWM_PORT_COUNT     4
+#define ANALOG_FIRST_PORT  ENCODER_PORT_COUNT
+#define PWM_FIRST_PORT     (ANALOG_FIRST_PORT + ANALOG_PORT_COUNT)
+#define PORT_COUNT         (PWM_FIRST_PORT + PWM_PORT_COUNT)
 
 extern const struct port_descriptor port_table[];
 
