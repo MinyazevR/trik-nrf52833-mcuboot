@@ -18,7 +18,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "port_table.h"
+#define TELEMETRY_RECORD_CAPACITY 109
+#define TELEMETRY_RECORD_WORDS    ((TELEMETRY_RECORD_CAPACITY + 3) / 4)
 
 /*
  * Raw sample captured by the telemetry timer ISR. Serialization into the USB
@@ -27,11 +28,25 @@
  */
 struct telemetry_snapshot {
 	uint64_t ts_ticks;
-	int32_t values[PORT_COUNT];
+	uint32_t sequence;
+	uint8_t length;
+	uint32_t records[TELEMETRY_RECORD_WORDS];
 };
 
 /* Copy the latest snapshot out of the single latest-wins slot.
  * Returns false when no new sample is pending. */
 bool take_periphery_snapshot(struct telemetry_snapshot *out);
+
+#ifdef CONFIG_TRIK_CAPTURE_PROFILE
+struct telemetry_capture_profile {
+	uint32_t captures;
+	uint32_t total_locked_cycles;
+	uint32_t max_locked_cycles;
+	uint32_t overwrites;
+};
+
+void telemetry_get_capture_profile(struct telemetry_capture_profile *out);
+void telemetry_reset_capture_profile(void);
+#endif
 
 #endif /* TELEMETRY_H */

@@ -12,13 +12,15 @@
  * See the License for the specific language governing permissions and
  * limitations under the License. */
 
+#include "pwm.h"
+#include "port_table.h"
+
 #include <zephyr/kernel.h>
+#include <zephyr/irq.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/pwm.h>
 #include <zephyr/logging/log.h>
-#include <zephyr/sys/atomic.h>
-#include "pwm.h"
-#include "port_table.h"
+#include <zephyr/sys/byteorder.h>
 
 LOG_MODULE_REGISTER(pwm, LOG_LEVEL_INF);
 
@@ -26,35 +28,23 @@ struct pwm_chan_config {
 	struct pwm_dt_spec spec;
 	struct gpio_dt_spec enable;
 	struct gpio_dt_spec in;
-	uint8_t module_idx;
+	uint8_t id;
 };
+
+#define PWM_PORT_ENTRY(node)                                                                       \
+	{.spec = PWM_DT_SPEC_GET(node),                                                            \
+	 .enable = GPIO_DT_SPEC_GET_OR(node, enable, {0}),                                         \
+	 .in = GPIO_DT_SPEC_GET_OR(node, in, {0}),                                                 \
+	 .id = DT_REG_ADDR(node)},
 
 static const struct pwm_chan_config pwm_channels[] = {
-	{.spec = PWM_DT_SPEC_GET(DT_NODELABEL(port_a7)),
-	 .enable = GPIO_DT_SPEC_GET_OR(DT_NODELABEL(port_a7), enable, {0}),
-	 .in = GPIO_DT_SPEC_GET_OR(DT_NODELABEL(port_a7), in, {0}),
-	 .module_idx = 0},
-	{.spec = PWM_DT_SPEC_GET(DT_NODELABEL(port_a8)),
-	 .enable = GPIO_DT_SPEC_GET_OR(DT_NODELABEL(port_a8), enable, {0}),
-	 .in = GPIO_DT_SPEC_GET_OR(DT_NODELABEL(port_a8), in, {0}),
-	 .module_idx = 1},
-	{.spec = PWM_DT_SPEC_GET(DT_NODELABEL(port_a9)),
-	 .enable = GPIO_DT_SPEC_GET_OR(DT_NODELABEL(port_a9), enable, {0}),
-	 .in = GPIO_DT_SPEC_GET_OR(DT_NODELABEL(port_a9), in, {0}),
-	 .module_idx = 2},
-	{.spec = PWM_DT_SPEC_GET(DT_NODELABEL(port_a10)),
-	 .enable = GPIO_DT_SPEC_GET_OR(DT_NODELABEL(port_a10), enable, {0}),
-	 .in = GPIO_DT_SPEC_GET_OR(DT_NODELABEL(port_a10), in, {0}),
-	 .module_idx = 3},
-};
+	DT_FOREACH_STATUS_OKAY(trik_servo_port, PWM_PORT_ENTRY)};
 
-static uint32_t module_periods[4] = {PWM_MSEC(20), PWM_MSEC(20), PWM_MSEC(20), PWM_MSEC(20)};
-/* GET and telemetry read the last pulse without taking the writer mutex. */
-static atomic_t last_pulses[ARRAY_SIZE(pwm_channels)];
-BUILD_ASSERT(ARRAY_SIZE(last_pulses) == PWM_PORT_COUNT);
-static K_MUTEX_DEFINE(pwm_config_lock);
+static uint32_t module_periods[ARRAY_SIZE(pwm_channels)];
+K_MUTEX_DEFINE(pwm_config_lock);
 
-int set_pwm_channel_value(uint8_t ch_idx, uint32_t period_ns, uint32_t pulse_ns, bool set_period)
+static int set_pwm_channel_value(uint8_t ch_idx, uint32_t period_ns, uint32_t pulse_ns,
+				 bool set_period)
 {
 	if (ch_idx >= ARRAY_SIZE(pwm_channels)) {
 		return -EINVAL;
@@ -64,9 +54,9 @@ int set_pwm_channel_value(uint8_t ch_idx, uint32_t period_ns, uint32_t pulse_ns,
 
 	k_mutex_lock(&pwm_config_lock, K_FOREVER);
 	if (!set_period || period_ns == 0) {
-		/* Only an explicitly provided zero period disables the pulse. */
+		/* An explicit zero stops output; a pulse-only command keeps its pulse. */
 		pulse_ns = set_period ? 0 : pulse_ns;
-		period_ns = module_periods[chan->module_idx];
+		period_ns = module_periods[ch_idx];
 	}
 
 	if (pulse_ns > period_ns) {
@@ -75,31 +65,42 @@ int set_pwm_channel_value(uint8_t ch_idx, uint32_t period_ns, uint32_t pulse_ns,
 
 	int err = pwm_set_dt(&chan->spec, period_ns, pulse_ns);
 	if (err == 0) {
-		module_periods[chan->module_idx] = period_ns;
-		atomic_set(&last_pulses[ch_idx], (atomic_val_t)pulse_ns);
+		module_periods[ch_idx] = period_ns;
+		uint8_t payload[4];
+		sys_put_le32(pulse_ns, payload);
+		unsigned int key = irq_lock();
+		port_publish_locked(chan->id, payload, sizeof(payload));
+		irq_unlock(key);
 	}
 	k_mutex_unlock(&pwm_config_lock);
 	return err;
 }
 
-int32_t get_pwm_channel_value(uint8_t ch_idx)
+static int pwm_set_value(uint8_t channel, const uint8_t *payload, size_t length)
 {
-	if (ch_idx >= ARRAY_SIZE(pwm_channels)) {
-		return 0;
+	const size_t value_size = sizeof(uint32_t);
+
+	if (length < value_size) {
+		return -EMSGSIZE;
 	}
-	return (int32_t)atomic_get(&last_pulses[ch_idx]);
+
+	/* Legacy SET consumes one word for pulse or two words for period and pulse. */
+	bool set_period = length >= 2 * value_size;
+	size_t pulse_offset = set_period ? value_size : 0;
+	uint32_t period = set_period ? sys_get_le32(payload) : 0;
+	uint32_t pulse = sys_get_le32(payload + pulse_offset);
+	int err = set_pwm_channel_value(channel, period, pulse, set_period);
+
+	return err < 0 ? err : (int)(pulse_offset + value_size);
 }
 
-void pwm_capture(int32_t *out)
-{
-	for (size_t i = 0; i < ARRAY_SIZE(last_pulses); i++) {
-		out[i] = (int32_t)atomic_get(&last_pulses[i]);
-	}
-}
+static const struct port_ops pwm_port_ops = {
+	.set_value = pwm_set_value,
+};
 
 int init_pwm_channels(void)
 {
-	for (int i = 0; i < ARRAY_SIZE(pwm_channels); i++) {
+	for (size_t i = 0; i < ARRAY_SIZE(pwm_channels); i++) {
 		const struct pwm_chan_config *chan = &pwm_channels[i];
 
 		if (chan->in.port != NULL) {
@@ -135,7 +136,13 @@ int init_pwm_channels(void)
 			return -ENODEV;
 		}
 
-		int err = set_pwm_channel_value(i, chan->spec.period, 0, true);
+		module_periods[i] = chan->spec.period;
+
+		int err = pwm_set_dt(&chan->spec, chan->spec.period, 0);
+		if (err != 0) {
+			return err;
+		}
+		err = port_register(chan->id, PORT_PWM, PORT_I32, i, &pwm_port_ops);
 		if (err != 0) {
 			return err;
 		}

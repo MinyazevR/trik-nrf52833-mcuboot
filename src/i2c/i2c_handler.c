@@ -15,7 +15,6 @@
 #include <nrfx_twis.h>
 #include <string.h>
 #include <zephyr/kernel.h>
-#include <zephyr/net_buf.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/byteorder.h>
 #include "i2c_handler.h"
@@ -26,8 +25,6 @@ LOG_MODULE_REGISTER(i2c_module, LOG_LEVEL_INF);
 
 #define RX_BUF_SIZE 9
 #define TX_BUF_SIZE 4
-
-NET_BUF_POOL_FIXED_DEFINE(i2c_pool, 1, 8, 0, NULL);
 
 static uint8_t rx_buf[RX_BUF_SIZE];
 static uint8_t tx_buf[TX_BUF_SIZE];
@@ -59,22 +56,14 @@ static void i2c_request_worker(void *p1, void *p2, void *p3)
 			continue;
 		}
 
-		if (req.port_id >= PORT_COUNT) {
-			continue;
+		int err;
+		if (req.command == CMD_PORT_SET_VALUE) {
+			err = port_set_value(req.port_id, req.data, req.len);
+		} else {
+			err = port_reset(req.port_id);
 		}
-
-		const struct port_descriptor *port = &port_table[req.port_id];
-
-		if (req.command == CMD_PORT_SET_VALUE && port->set_value) {
-			struct net_buf *buf = net_buf_alloc(&i2c_pool, K_NO_WAIT);
-
-			if (buf) {
-				net_buf_add_mem(buf, req.data, req.len);
-				(void)port->set_value(buf);
-				net_buf_unref(buf);
-			}
-		} else if (req.command == CMD_PORT_RESET && port->reset) {
-			port->reset();
+		if (err < 0) {
+			LOG_DBG("I2C port command failed: %d", err);
 		}
 	}
 }
@@ -94,7 +83,7 @@ static void i2c_event_handler(nrfx_twis_event_t const *p_evt)
 
 	case NRFX_TWIS_EVT_WRITE_DONE: {
 		size_t rx_amt = nrfx_twis_rx_amount(&twis_inst);
-		if (rx_amt < 1) {
+		if (rx_amt < 1 || rx_amt > sizeof(rx_buf)) {
 			break;
 		}
 
@@ -107,24 +96,14 @@ static void i2c_event_handler(nrfx_twis_event_t const *p_evt)
 			break;
 		}
 
-		const struct port_descriptor *port = &port_table[port_id];
-
 		switch (command) {
 		case CMD_PORT_GET_VALUE:
-			pending_get_value = port->get_value();
-			pending_get = true;
+			pending_get = port_read_value(port_id, &pending_get_value) == 0;
 			break;
 
 		case CMD_PORT_SET_VALUE:
 		case CMD_PORT_RESET: {
 			bool is_set = (command == CMD_PORT_SET_VALUE);
-
-			if (is_set && (!port->set_value || rx_amt < 5)) {
-				break;
-			}
-			if (!is_set && !port->reset) {
-				break;
-			}
 
 			struct i2c_request req = {
 				.port_id = port_id,

@@ -24,16 +24,15 @@ LOG_MODULE_REGISTER(usb_raw_echo, LOG_LEVEL_INF);
 int main(void)
 {
 	int ret = 0;
-	ret = enable_usb_device_next();
+	ret = init_periphery();
 	if (ret != 0) {
-		LOG_ERR("Failed to enable USB device support");
+		LOG_ERR("Failed to enable periphery");
 		return 0;
 	}
 
-	ret = init_periphery();
-
+	ret = enable_usb_device_next();
 	if (ret != 0) {
-		LOG_ERR("Failed to enable periphery");
+		LOG_ERR("Failed to enable USB device support");
 		return 0;
 	}
 

@@ -41,16 +41,14 @@ static void push_task(struct request_ctx *ctx, struct net_buf *buf)
 int create_packet(const struct comm_header *in_hdr, const void *data, size_t len,
 		  struct net_buf **out)
 {
-	struct net_buf *buf = usb_buf_get_rx(K_NO_WAIT);
-	*out = buf;
-
-	if (!buf) {
-		return -ENOMEM;
-	}
-
 	if (len > CONFIG_USB_PROTO_RX_MAX_SIZE - HEADER_SIZE) {
 		LOG_ERR("Payload too large: %zu", len);
 		return -EMSGSIZE;
+	}
+
+	struct net_buf *buf = usb_buf_get_rx(K_NO_WAIT);
+	if (!buf) {
+		return -ENOMEM;
 	}
 
 	struct comm_header hdr = *in_hdr;
@@ -58,6 +56,7 @@ int create_packet(const struct comm_header *in_hdr, const void *data, size_t len
 
 	net_buf_add_mem(buf, &hdr, HEADER_SIZE);
 	net_buf_add_mem(buf, data, len);
+	*out = buf;
 	return 0;
 }
 
@@ -89,6 +88,7 @@ static int perform_stream_request(struct request_ctx *ctx, struct net_buf *buf)
 	}
 
 	net_buf_pull(buf, HEADER_SIZE);
+	net_buf_remove_mem(buf, payload_len - hdr.len);
 	int err;
 	switch (hdr.type) {
 	case PERIPHERY:

@@ -15,48 +15,47 @@
 #ifndef PORT_TABLE_H
 #define PORT_TABLE_H
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
-#include <zephyr/net_buf.h>
 
-/*
- * Static dispatch port table.
- *
- * Each port wraps a hardware sensor or actuator behind a uniform interface:
- *   get_value  — read the current value (required)
- *   set_value  — write a new value (NULL if read-only)
- *   reset      — reset to initial state (NULL if not supported)
- *
- * Dispatch is compile-time: no virtual tables, no runtime type checks.
- *
- * Order in the table defines serialization order in telemetry snapshots:
- *   E1..E4  — quadrature encoders (int32_t)
- *   A1..A6  — analog sensors, via SAADC (int32_t)
- *   A7..A10 — servos, via PWM channel last-set pulse width (int32_t)
- *
- * Protocol note:
- *   The wire protocol supports per-port runtime configuration (enable/disable,
- *   reordering, subscription filtering), but the current implementation uses
- *   a compile-time fixed table for simplicity.
- */
+/* Number of logical port IDs in the board contract. */
+#define PORT_COUNT           14
+#define PORT_SCHEMA_MAX_SIZE (2 + 3 * PORT_COUNT)
 
-typedef int32_t (*port_get_value_fn)(void);
-typedef int (*port_set_value_fn)(struct net_buf *buf);
-typedef int (*port_reset_fn)(void);
-
-struct port_descriptor {
-	uint8_t number;
-	port_get_value_fn get_value;
-	port_set_value_fn set_value;
-	port_reset_fn reset;
+enum port_kind {
+	PORT_ENCODER = 1,
+	PORT_ANALOG = 2,
+	PORT_PWM = 3,
+	PORT_VECTOR = 4,
 };
 
-#define ENCODER_PORT_COUNT 4
-#define ANALOG_PORT_COUNT  6
-#define PWM_PORT_COUNT     4
-#define ANALOG_FIRST_PORT  ENCODER_PORT_COUNT
-#define PWM_FIRST_PORT     (ANALOG_FIRST_PORT + ANALOG_PORT_COUNT)
-#define PORT_COUNT         (PWM_FIRST_PORT + PWM_PORT_COUNT)
+enum port_format {
+	PORT_I16 = 1,
+	PORT_I32 = 2,
+	PORT_I16X3 = 3,
+};
 
-extern const struct port_descriptor port_table[];
+struct port_ops {
+	/* Validate the payload and return bytes consumed, or a negative errno. */
+	int (*set_value)(uint8_t channel, const uint8_t *payload, size_t length);
+	void (*reset)(uint8_t channel);
+};
+
+/* Registration is startup-only. Optional ops must remain valid for the lifetime of the port. */
+int port_register(uint8_t id, enum port_kind kind, enum port_format format, uint8_t channel,
+		  const struct port_ops *ops);
+/* Publish a complete little-endian payload while the caller holds irq_lock(). */
+int port_publish_locked(uint8_t id, const uint8_t *payload, uint8_t length);
+/* Copy serialized records into aligned storage while the caller holds irq_lock(). */
+uint8_t port_snapshot(uint32_t *records);
+/* Export the immutable schema into a buffer of at least PORT_SCHEMA_MAX_SIZE bytes. */
+uint8_t port_schema(uint8_t *data);
+
+/* Read the latest scalar value. Safe in an ISR; non-scalar ports return ENOTSUP. */
+int port_read_value(uint8_t id, int32_t *value);
+/* Thread context. Return bytes consumed on success, or a negative errno. */
+int port_set_value(uint8_t id, const uint8_t *payload, size_t length);
+int port_reset(uint8_t id);
 
 #endif /* PORT_TABLE_H */

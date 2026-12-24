@@ -21,6 +21,7 @@
 #include "protocol_schema.h"
 #include "periphery_addresses.h"
 #include "telemetry.h"
+#include "port_table.h"
 
 LOG_MODULE_REGISTER(usb_module, LOG_LEVEL_INF);
 
@@ -48,6 +49,11 @@ extern int telemetry_control(struct request_ctx *ctx, uint32_t period_us, uint8_
 /// nRF UDC driver (see zephyr/drivers/usb/udc/udc_nrf.c).
 #define USB_POOL_BUF_SIZE 265
 #define UDC_CREDITS       2
+#define USB_TELEMETRY_ISO_MPS 128
+#define TELEMETRY_PREFIX_SIZE (1 + sizeof(uint64_t) + sizeof(uint32_t))
+
+BUILD_ASSERT(HEADER_SIZE + TELEMETRY_PREFIX_SIZE + TELEMETRY_RECORD_CAPACITY <=
+	     USB_TELEMETRY_ISO_MPS);
 
 struct usb_raw_buf_info {
 	struct udc_buf_info udc;
@@ -239,7 +245,7 @@ static int usb_raw_tx_enqueue(struct usbd_class_data *const c_data, struct net_b
 static void telemetry_fill_packet(struct net_buf *const udc_buf,
 				  const struct telemetry_snapshot *const snap)
 {
-	const uint16_t payload_len = 1 + sizeof(uint64_t) + PORT_COUNT * sizeof(int32_t);
+	const uint16_t payload_len = TELEMETRY_PREFIX_SIZE + snap->length;
 	const uint64_t ts_us = k_ticks_to_us_near64(snap->ts_ticks);
 	uint8_t *p;
 
@@ -251,15 +257,10 @@ static void telemetry_fill_packet(struct net_buf *const udc_buf,
 	sys_put_le16(payload_len, &p[4]);
 
 	p = net_buf_add(udc_buf, payload_len);
-	p[0] = TYPE_CONTROL;
-	p++;
-	sys_put_le64(ts_us, p);
-	p += sizeof(ts_us);
-
-	for (int i = 0; i < PORT_COUNT; i++) {
-		sys_put_le32((uint32_t)snap->values[i], p);
-		p += sizeof(int32_t);
-	}
+	p[0] = USB_TELEMETRY_TYPE;
+	sys_put_le64(ts_us, p + 1);
+	sys_put_le32(snap->sequence, p + 1 + sizeof(ts_us));
+	memcpy(p + TELEMETRY_PREFIX_SIZE, snap->records, snap->length);
 }
 
 /// Most incoming USB (Host->device) requests are currently control requests related to the
@@ -476,6 +477,16 @@ static int usb_raw_cth(struct usbd_class_data *const c_data,
 		       const struct usb_setup_packet *const setup, struct net_buf *const buf)
 {
 	ARG_UNUSED(c_data);
+
+	if (setup->bRequest == USB_RAW_REQ_GET_PORT_SCHEMA) {
+		uint8_t schema[PORT_SCHEMA_MAX_SIZE];
+		uint8_t len = port_schema(schema);
+		if (setup->wLength < len || net_buf_tailroom(buf) < len) {
+			return -EMSGSIZE;
+		}
+		net_buf_add_mem(buf, schema, len);
+		return 0;
+	}
 
 	if (setup->bRequest != USB_RAW_REQ_GET_VERSION) {
 		errno = -ENOTSUP;
@@ -710,7 +721,7 @@ static void usb_raw_iso_telemetry_thread(void *p1, void *p2, void *p3)
 				.bDescriptorType = USB_DESC_ENDPOINT,                              \
 				.bEndpointAddress = CONFIG_RAW_USB_TELEMETRY_ISO_EP,               \
 				.bmAttributes = USB_EP_TYPE_ISO,                                   \
-				.wMaxPacketSize = sys_cpu_to_le16(128),                            \
+				.wMaxPacketSize = sys_cpu_to_le16(USB_TELEMETRY_ISO_MPS),          \
 				.bInterval = 1,                                                    \
 			},                                                                         \
 		.nil_desc = {.bLength = 0, .bDescriptorType = 0},                                  \
