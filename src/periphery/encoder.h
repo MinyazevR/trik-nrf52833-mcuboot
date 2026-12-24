@@ -20,5 +20,7 @@
 int init_encoders(void);
 void encoder_reset(uint32_t index);
 int32_t encoder_get_value(uint32_t index);
+/* Copy the published E1–E4 counters into the snapshot's encoder section. */
+void encoder_capture(int32_t *out);
 
 #endif

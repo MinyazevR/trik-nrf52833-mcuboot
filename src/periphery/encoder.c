@@ -17,6 +17,8 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/util.h>
+#include "encoder.h"
+#include "port_table.h"
 
 LOG_MODULE_REGISTER(encoder, LOG_LEVEL_INF);
 
@@ -38,6 +40,8 @@ BUILD_ASSERT(DT_NUM_INST_STATUS_OKAY(trik_encoder_port) > 0, "No encoder ports c
 
 static struct encoder_ctx m_encoders[] = {
 	DT_FOREACH_STATUS_OKAY(trik_encoder_port, ENCODER_PORT_ENTRY)};
+
+BUILD_ASSERT(ARRAY_SIZE(m_encoders) <= ENCODER_PORT_COUNT);
 
 static void encoder_handler(const struct device *port, struct gpio_callback *cb, uint32_t pins)
 {
@@ -118,5 +122,12 @@ void encoder_reset(uint32_t index)
 {
 	if (index < ARRAY_SIZE(m_encoders)) {
 		atomic_set(&m_encoders[index].count, 0);
+	}
+}
+
+void encoder_capture(int32_t *out)
+{
+	for (size_t i = 0; i < ENCODER_PORT_COUNT; i++) {
+		out[i] = encoder_get_value(i);
 	}
 }

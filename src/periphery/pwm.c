@@ -18,6 +18,7 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/atomic.h>
 #include "pwm.h"
+#include "port_table.h"
 
 LOG_MODULE_REGISTER(pwm, LOG_LEVEL_INF);
 
@@ -50,6 +51,7 @@ static const struct pwm_chan_config pwm_channels[] = {
 static uint32_t module_periods[4] = {PWM_MSEC(20), PWM_MSEC(20), PWM_MSEC(20), PWM_MSEC(20)};
 /* GET and telemetry read the last pulse without taking the writer mutex. */
 static atomic_t last_pulses[ARRAY_SIZE(pwm_channels)];
+BUILD_ASSERT(ARRAY_SIZE(last_pulses) == PWM_PORT_COUNT);
 static K_MUTEX_DEFINE(pwm_config_lock);
 
 int set_pwm_channel_value(uint8_t ch_idx, uint32_t period_ns, uint32_t pulse_ns, bool set_period)
@@ -86,6 +88,13 @@ int32_t get_pwm_channel_value(uint8_t ch_idx)
 		return 0;
 	}
 	return (int32_t)atomic_get(&last_pulses[ch_idx]);
+}
+
+void pwm_capture(int32_t *out)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(last_pulses); i++) {
+		out[i] = (int32_t)atomic_get(&last_pulses[i]);
+	}
 }
 
 int init_pwm_channels(void)

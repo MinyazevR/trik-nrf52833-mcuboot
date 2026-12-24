@@ -239,3 +239,10 @@ int32_t saadc_get_port_value(uint8_t port_id)
 	uint8_t index = scan_index_by_port[port_id];
 	return index != 0 ? m_stable_sensor_data[index - 1] : 0;
 }
+
+void saadc_capture(int32_t *out)
+{
+	for (size_t i = 0; i < ANALOG_PORT_COUNT; i++) {
+		out[i] = saadc_get_port_value(ANALOG_FIRST_PORT + i);
+	}
+}
