@@ -30,6 +30,7 @@ jobs:
           extensions: 'c,h'
           lines-changed-only: 'true'
           ignore-format: 'src/usb/internal/bt_hci_usb.c'
+          thread-comments: 'false'
           step-summary: 'true'
 
   build:
@@ -97,9 +98,11 @@ jobs:
           style: ''
           tidy-checks: ''
           extensions: 'c'
+          lines-changed-only: 'false'
           files-changed-only: 'false'
           ignore: 'build'
           strict: 'false'
+          thread-comments: 'false'
           step-summary: 'true'
 
       - name: Upload firmware artifacts
