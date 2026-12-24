@@ -38,6 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       APP_PATH: app
+      ZEPHYR_TOOLCHAIN_VARIANT: zephyr
 
     steps:
       - name: Checkout
