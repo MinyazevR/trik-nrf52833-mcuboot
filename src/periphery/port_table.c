@@ -110,10 +110,10 @@ static int servo_set_value(uint8_t ch_idx, struct net_buf *buf)
 	if (buf->len >= 8) {
 		uint32_t period_ns = net_buf_pull_le32(buf);
 		uint32_t pulse_ns = net_buf_pull_le32(buf);
-		return set_pwm_channel_value(ch_idx, period_ns, pulse_ns);
+		return set_pwm_channel_value(ch_idx, period_ns, pulse_ns, true);
 	}
 	uint32_t pulse_ns = net_buf_pull_le32(buf);
-	return set_pwm_channel_value(ch_idx, get_module_period(ch_idx), pulse_ns);
+	return set_pwm_channel_value(ch_idx, 0, pulse_ns, false);
 }
 
 static int port_a7_set(struct net_buf *buf)

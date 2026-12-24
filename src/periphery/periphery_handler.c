@@ -131,14 +131,9 @@ static int telemetry_timer_start(uint32_t period_us)
 
 static void telemetry_timer_stop(void)
 {
-	unsigned int key;
-
 	nrfx_timer_disable(&telemetry_timer);
 	atomic_set(&control_enabled, 0);
-
-	key = irq_lock();
 	snapshot_ready = false;
-	irq_unlock(key);
 }
 
 static int telemetry_timer_setup(void)
@@ -211,21 +206,21 @@ int init_periphery(void)
 
 int telemetry_control(struct request_ctx *ctx, uint32_t period_us, uint8_t enable)
 {
+	/* EP0 and the OUT worker share TIMER2. Serialize register changes with
+	 * each other and with the capture ISR, without blocking USBD on a mutex.
+	 */
+	unsigned int key = irq_lock();
+	int err = 0;
 	global_ctx = ctx;
 
-	if (enable) {
-		if (atomic_get(&control_enabled)) {
-			if (period_us != control_period_us) {
-				return telemetry_timer_start(period_us);
-			}
-		} else {
-			return telemetry_timer_start(period_us);
-		}
-	} else {
+	if (!enable) {
 		telemetry_timer_stop();
+	} else if (!atomic_get(&control_enabled) || period_us != control_period_us) {
+		err = telemetry_timer_start(period_us);
 	}
 
-	return 0;
+	irq_unlock(key);
+	return err;
 }
 
 static int perform_control_request(struct request_ctx *ctx, struct net_buf *buf)

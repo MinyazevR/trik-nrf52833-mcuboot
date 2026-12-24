@@ -16,6 +16,8 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/pwm.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/atomic.h>
+#include "pwm.h"
 
 LOG_MODULE_REGISTER(pwm, LOG_LEVEL_INF);
 
@@ -46,9 +48,11 @@ static const struct pwm_chan_config pwm_channels[] = {
 };
 
 static uint32_t module_periods[4] = {PWM_MSEC(20), PWM_MSEC(20), PWM_MSEC(20), PWM_MSEC(20)};
-static uint32_t last_pulses[4];
+/* GET and telemetry read the last pulse without taking the writer mutex. */
+static atomic_t last_pulses[ARRAY_SIZE(pwm_channels)];
+static K_MUTEX_DEFINE(pwm_config_lock);
 
-int set_pwm_channel_value(uint8_t ch_idx, uint32_t period_ns, uint32_t pulse_ns)
+int set_pwm_channel_value(uint8_t ch_idx, uint32_t period_ns, uint32_t pulse_ns, bool set_period)
 {
 	if (ch_idx >= ARRAY_SIZE(pwm_channels)) {
 		return -EINVAL;
@@ -56,27 +60,24 @@ int set_pwm_channel_value(uint8_t ch_idx, uint32_t period_ns, uint32_t pulse_ns)
 
 	const struct pwm_chan_config *chan = &pwm_channels[ch_idx];
 
-	if (period_ns == 0) {
-		last_pulses[ch_idx] = 0;
-		return pwm_set_dt(&chan->spec, module_periods[chan->module_idx], 0);
+	k_mutex_lock(&pwm_config_lock, K_FOREVER);
+	if (!set_period || period_ns == 0) {
+		/* Only an explicitly provided zero period disables the pulse. */
+		pulse_ns = set_period ? 0 : pulse_ns;
+		period_ns = module_periods[chan->module_idx];
 	}
 
 	if (pulse_ns > period_ns) {
 		pulse_ns = period_ns;
 	}
 
-	module_periods[chan->module_idx] = period_ns;
-	last_pulses[ch_idx] = pulse_ns;
-
-	return pwm_set_dt(&chan->spec, period_ns, pulse_ns);
-}
-
-uint32_t get_module_period(uint8_t ch_idx)
-{
-	if (ch_idx >= ARRAY_SIZE(pwm_channels)) {
-		return 0;
+	int err = pwm_set_dt(&chan->spec, period_ns, pulse_ns);
+	if (err == 0) {
+		module_periods[chan->module_idx] = period_ns;
+		atomic_set(&last_pulses[ch_idx], (atomic_val_t)pulse_ns);
 	}
-	return module_periods[pwm_channels[ch_idx].module_idx];
+	k_mutex_unlock(&pwm_config_lock);
+	return err;
 }
 
 int32_t get_pwm_channel_value(uint8_t ch_idx)
@@ -84,7 +85,7 @@ int32_t get_pwm_channel_value(uint8_t ch_idx)
 	if (ch_idx >= ARRAY_SIZE(pwm_channels)) {
 		return 0;
 	}
-	return (int32_t)last_pulses[ch_idx];
+	return (int32_t)atomic_get(&last_pulses[ch_idx]);
 }
 
 int init_pwm_channels(void)
@@ -125,9 +126,10 @@ int init_pwm_channels(void)
 			return -ENODEV;
 		}
 
-		module_periods[chan->module_idx] = chan->spec.period;
-
-		pwm_set_dt(&chan->spec, chan->spec.period, 0);
+		int err = set_pwm_channel_value(i, chan->spec.period, 0, true);
+		if (err != 0) {
+			return err;
+		}
 	}
 	return 0;
 }
