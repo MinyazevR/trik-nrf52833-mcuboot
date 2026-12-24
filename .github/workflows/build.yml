@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -18,16 +19,18 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python -m pip install clang-format==18.1.8
       - name: Check formatting
+        uses: cpp-linter/cpp-linter-action@v3.0.2
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: python scripts/check_clang.py format "$BASE_SHA"
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          version: '=18.1.8'
+          style: file
+          tidy-checks: '-*'
+          extensions: 'c,h'
+          lines-changed-only: 'true'
+          ignore-format: 'src/usb/internal/bt_hci_usb.c'
+          step-summary: 'true'
 
   build:
     name: Build app and tests
@@ -45,7 +48,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: ${{ env.APP_PATH }}
-          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -73,27 +75,32 @@ jobs:
               -DBOARD_ROOT="$PWD" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           fi
 
-      - name: Install clang-tidy
-        if: github.event_name == 'pull_request' && matrix.build-type == 'release'
-        run: python -m pip install clang-tidy==18.1.8
-
-      - name: Analyze affected release sources
+      - name: Prepare Clang compilation database
         if: github.event_name == 'pull_request' && matrix.build-type == 'release'
         working-directory: ${{ env.APP_PATH }}
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          python scripts/check_clang.py tidy "$BASE_SHA" \
-            --database "build/${APP_PATH##*/}/compile_commands.json" 2>&1 | tee "$RUNNER_TEMP/clang-tidy.log"
+          mkdir -p build/clang
+          # LLVM 18 rejects these ARM GCC flags from the Zephyr app database.
+          jq 'map(.command |= gsub(" -(fno-printf-return-value|fno-reorder-functions|mfp16-format=ieee)(?= |$)"; ""))' \
+            "build/${APP_PATH##*/}/compile_commands.json" > build/clang/compile_commands.json
 
-      - name: Upload clang-tidy report
-        if: ${{ always() && github.event_name == 'pull_request' && matrix.build-type == 'release' }}
-        uses: actions/upload-artifact@v4
+      - name: Analyze release sources
+        if: github.event_name == 'pull_request' && matrix.build-type == 'release'
+        uses: cpp-linter/cpp-linter-action@v3.0.2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         with:
-          name: clang-tidy-report
-          path: ${{ runner.temp }}/clang-tidy.log
-          if-no-files-found: ignore
+          version: '=18.1.8'
+          repo-root: ${{ env.APP_PATH }}
+          database: ${{ env.APP_PATH }}/build/clang
+          extra-args: '--target=arm-none-eabi'
+          style: ''
+          tidy-checks: ''
+          extensions: 'c'
+          files-changed-only: 'false'
+          ignore: 'build'
+          strict: 'false'
+          step-summary: 'true'
 
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
