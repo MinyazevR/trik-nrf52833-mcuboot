@@ -6,12 +6,33 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
  
 jobs:
+  clang-format:
+    name: Check changed C formatting
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check formatting
+        uses: cpp-linter/cpp-linter-action@v3.0.2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          version: '=18.1.8'
+          style: file
+          tidy-checks: '-*'
+          extensions: 'c,h'
+          lines-changed-only: 'true'
+          ignore-format: 'src/usb/internal/bt_hci_usb.c'
+          thread-comments: 'false'
+          step-summary: 'true'
+
   build:
     name: Build app and tests
     strategy:
@@ -21,6 +42,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       APP_PATH: app
+      ZEPHYR_TOOLCHAIN_VARIANT: zephyr
 
     steps:
       - name: Checkout
@@ -50,8 +72,38 @@ jobs:
               -DDTC_OVERLAY_FILE=debug/debug.overlay \
               -DBOARD_ROOT=$(pwd)
           else
-            west build --build-dir build -b trik-board/nrf52833 --sysbuild -- -DBOARD_ROOT=$(pwd)
+            west build --build-dir build -b trik-board/nrf52833 --sysbuild -- \
+              -DBOARD_ROOT="$PWD" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           fi
+
+      - name: Prepare Clang compilation database
+        if: github.event_name == 'pull_request' && matrix.build-type == 'release'
+        working-directory: ${{ env.APP_PATH }}
+        run: |
+          mkdir -p build/clang
+          # LLVM 18 rejects these ARM GCC flags from the Zephyr app database.
+          jq 'map(.command |= gsub(" -(fno-printf-return-value|fno-reorder-functions|mfp16-format=ieee)(?= |$)"; ""))' \
+            "build/${APP_PATH##*/}/compile_commands.json" > build/clang/compile_commands.json
+
+      - name: Analyze release sources
+        if: github.event_name == 'pull_request' && matrix.build-type == 'release'
+        uses: cpp-linter/cpp-linter-action@v3.0.2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          version: '=18.1.8'
+          repo-root: ${{ env.APP_PATH }}
+          database: ${{ env.APP_PATH }}/build/clang
+          extra-args: '--target=arm-none-eabi'
+          style: ''
+          tidy-checks: ''
+          extensions: 'c'
+          lines-changed-only: 'false'
+          files-changed-only: 'false'
+          ignore: 'build'
+          strict: 'false'
+          thread-comments: 'false'
+          step-summary: 'true'
 
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
