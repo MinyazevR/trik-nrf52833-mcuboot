@@ -18,7 +18,7 @@
 #include <stdint.h>
 
 int init_analog_sensors(void);
-int16_t get_last_sensor_value(uint8_t channel_idx);
-int32_t saadc_get_value_by_ain(uint8_t ain);
+/* Read the latest completed scan by logical port ID; unbound ports return zero. */
+int32_t saadc_get_port_value(uint8_t port_id);
 
 #endif

@@ -40,6 +40,8 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/util.h>
+#include "port_table.h"
+#include "saadc.h"
 
 LOG_MODULE_REGISTER(saadc, LOG_LEVEL_INF);
 
@@ -58,22 +60,30 @@ LOG_MODULE_REGISTER(saadc, LOG_LEVEL_INF);
 		.pin_p = _pin, .pin_n = NRFX_ANALOG_INPUT_DISABLED, .channel_index = _index,       \
 	}
 
-#define DT_DRV_COMPAT trik_analog_port
+#define DT_DRV_COMPAT     trik_analog_sensor
+#define SENSOR_PORT(inst) DT_INST_PHANDLE(inst, port)
 
 #define SAADC_TIMER_INST_IDX 3
 #define SAADC_FREQUENCY      1000UL
 #define TIME_TO_WAIT_US      (uint32_t)(1000000UL / SAADC_FREQUENCY)
 #define BUFFER_COUNT         2UL
-#define SAADC_CH_COUNT       DT_NUM_INST_STATUS_OKAY(trik_analog_port)
+#define SAADC_CH_COUNT       DT_NUM_INST_STATUS_OKAY(trik_analog_sensor)
 #define BUFFER_SIZE          SAADC_CH_COUNT
 #define RESOLUTION           NRF_SAADC_RESOLUTION_12BIT
 
 BUILD_ASSERT(SAADC_CH_COUNT > 0, "No analog ports configured");
-BUILD_ASSERT(DT_IO_CHANNELS_INPUT_BY_IDX(DT_NODELABEL(port_a1), 0) == 3, "A1 must use AIN3");
+
+#define SAADC_CHECK_PORT(inst)                                                                     \
+	BUILD_ASSERT(DT_NODE_HAS_COMPAT(SENSOR_PORT(inst), trik_analog_port) &&                    \
+			     DT_NODE_HAS_STATUS_OKAY(SENSOR_PORT(inst)) &&                         \
+			     DT_REG_ADDR(SENSOR_PORT(inst)) < PORT_COUNT,                          \
+		     "Invalid SAADC port binding");
+DT_INST_FOREACH_STATUS_OKAY(SAADC_CHECK_PORT)
 
 #define SAADC_CHANNEL_DEFINE(inst)                                                                 \
-	SAADC_CHANNEL_CONFIG((nrfx_analog_input_t)DT_INST_IO_CHANNELS_INPUT(inst),                 \
-			     NRF_SAADC_GAIN1_6, NRF_SAADC_ACQTIME_20US, inst),
+	[inst] = SAADC_CHANNEL_CONFIG(                                                             \
+		(nrfx_analog_input_t)DT_IO_CHANNELS_INPUT_BY_IDX(SENSOR_PORT(inst), 0),            \
+		NRF_SAADC_GAIN1_6, NRF_SAADC_ACQTIME_20US, inst),
 
 static const nrfx_saadc_channel_t m_channels[] = {
 	DT_INST_FOREACH_STATUS_OKAY(SAADC_CHANNEL_DEFINE)};
@@ -82,7 +92,12 @@ BUILD_ASSERT(ARRAY_SIZE(m_channels) == SAADC_CH_COUNT, "SAADC channel count mism
 
 static nrf_saadc_value_t m_stable_sensor_data[SAADC_CH_COUNT];
 
-static bool m_data_initialized = false;
+/* DMA stores one sample per enabled SAADC channel in channel-index order.
+ * Keep one-based indexes so an unbound logical port maps to zero.
+ */
+#define SAADC_PORT_INDEX(inst) [DT_REG_ADDR(SENSOR_PORT(inst))] = (inst) + 1,
+static const uint8_t scan_index_by_port[PORT_COUNT] = {
+	DT_INST_FOREACH_STATUS_OKAY(SAADC_PORT_INDEX)};
 
 /** @brief Samples buffer to store values from a SAADC channel. */
 static nrf_saadc_value_t m_sample_buffers[BUFFER_COUNT][BUFFER_SIZE];
@@ -101,7 +116,6 @@ static void saadc_handler(nrfx_saadc_evt_t const *p_event)
 	(void)status;
 
 	static uint16_t buffer_index = 1;
-	uint16_t samples_number;
 
 	switch (p_event->type) {
 	case NRFX_SAADC_EVT_CALIBRATEDONE:
@@ -120,10 +134,10 @@ static void saadc_handler(nrfx_saadc_evt_t const *p_event)
 		break;
 
 	case NRFX_SAADC_EVT_DONE:
-		samples_number = p_event->data.done.size;
-		memcpy(m_stable_sensor_data, p_event->data.done.p_buffer,
-		       sizeof(m_stable_sensor_data));
-		m_data_initialized = true;
+		if (p_event->data.done.size == BUFFER_SIZE) {
+			memcpy(m_stable_sensor_data, p_event->data.done.p_buffer,
+			       sizeof(m_stable_sensor_data));
+		}
 		break;
 
 	case NRFX_SAADC_EVT_FINISHED:
@@ -217,27 +231,11 @@ int init_analog_sensors(void)
 	return status;
 }
 
-int32_t saadc_get_value_by_ain(uint8_t ain)
+int32_t saadc_get_port_value(uint8_t port_id)
 {
-	if (!m_data_initialized || ain > NRFX_ANALOG_EXTERNAL_AIN7) {
+	if (port_id >= ARRAY_SIZE(scan_index_by_port)) {
 		return 0;
 	}
-
-	nrfx_analog_input_t input = (nrfx_analog_input_t)ain;
-
-	for (uint8_t i = 0; i < SAADC_CH_COUNT; i++) {
-		if (m_channels[i].pin_p == input) {
-			return (int32_t)m_stable_sensor_data[i];
-		}
-	}
-
-	return 0;
-}
-
-nrf_saadc_value_t get_last_sensor_value(uint8_t channel_idx)
-{
-	if (m_data_initialized && channel_idx < SAADC_CH_COUNT) {
-		return m_stable_sensor_data[channel_idx];
-	}
-	return 0;
+	uint8_t index = scan_index_by_port[port_id];
+	return index != 0 ? m_stable_sensor_data[index - 1] : 0;
 }

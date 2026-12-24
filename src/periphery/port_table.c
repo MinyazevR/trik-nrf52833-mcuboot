@@ -13,7 +13,7 @@
  * limitations under the License. */
 
 #include "port_table.h"
-#include "analog_sensor.h"
+#include "saadc.h"
 #include "encoder.h"
 #include "pwm.h"
 
@@ -63,27 +63,27 @@ static int port_e4_reset(void)
 
 static int32_t port_a1_get(void)
 {
-	return analog_sensor_get_value(DT_REG_ADDR(DT_NODELABEL(port_a1)));
+	return saadc_get_port_value(DT_REG_ADDR(DT_NODELABEL(port_a1)));
 }
 static int32_t port_a2_get(void)
 {
-	return analog_sensor_get_value(DT_REG_ADDR(DT_NODELABEL(port_a2)));
+	return saadc_get_port_value(DT_REG_ADDR(DT_NODELABEL(port_a2)));
 }
 static int32_t port_a3_get(void)
 {
-	return analog_sensor_get_value(DT_REG_ADDR(DT_NODELABEL(port_a3)));
+	return saadc_get_port_value(DT_REG_ADDR(DT_NODELABEL(port_a3)));
 }
 static int32_t port_a4_get(void)
 {
-	return analog_sensor_get_value(DT_REG_ADDR(DT_NODELABEL(port_a4)));
+	return saadc_get_port_value(DT_REG_ADDR(DT_NODELABEL(port_a4)));
 }
 static int32_t port_a5_get(void)
 {
-	return analog_sensor_get_value(DT_REG_ADDR(DT_NODELABEL(port_a5)));
+	return saadc_get_port_value(DT_REG_ADDR(DT_NODELABEL(port_a5)));
 }
 static int32_t port_a6_get(void)
 {
-	return analog_sensor_get_value(DT_REG_ADDR(DT_NODELABEL(port_a6)));
+	return saadc_get_port_value(DT_REG_ADDR(DT_NODELABEL(port_a6)));
 }
 
 /* ---- servo ports (A7..A10) — read + write pulse width ---- */
